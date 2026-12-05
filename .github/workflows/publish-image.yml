@@ -1,7 +1,7 @@
 name: Publish image
 
 # Publishes the desktop image this repository builds (Dockerfile) to GitHub Container Registry, so packages for
-# other node systems can pull it prebuilt: the Umbrel package (Dojo OSP community store) and the Archipelago manifest.
+# other node systems can pull it prebuilt: the Umbrel package (linkinparkrulz/ashigaru-desktop-store) and the Archipelago manifest.
 # StartOS does not use it; the .s9pk still builds its own copy of the same Dockerfile.
 #
 # It runs on the same tags as Release (v<upstream>_<revision>), so every platform ships the same Ashigaru build, and
