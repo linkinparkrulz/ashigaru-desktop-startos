@@ -1,0 +1,109 @@
+name: Publish image
+
+# Publishes the desktop image this repository builds (Dockerfile) to GitHub Container Registry, so packages for
+# other node systems can pull it prebuilt: the Umbrel package (Dojo OSP community store) and the Archipelago manifest.
+# StartOS does not use it; the .s9pk still builds its own copy of the same Dockerfile.
+#
+# It runs on the same tags as Release (v<upstream>_<revision>), so every platform ships the same Ashigaru build, and
+# tags the image <upstream>-<revision> (v1.5.1_0 -> 1.5.1-0). The step summary prints the reference to pin, with
+# its digest.
+#
+# The first push creates the package as private. Make it public once (the package's settings, "Change visibility"),
+# or Umbrel and Archipelago cannot pull it.
+
+on:
+  push:
+    tags:
+      - 'v*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing release tag to publish, e.g. v1.5.1_0
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: publish-image-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Work out the image tags
+        id: meta
+        env:
+          REF: ${{ inputs.tag || github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [[ ! "$REF" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)_([0-9]+)$ ]]; then
+            echo "::error::$REF is not a release tag (v<upstream>_<revision>, e.g. v1.5.1_0)"
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+          revision="${BASH_REMATCH[2]}"
+          # The tag must name the Ashigaru release the Dockerfile actually installs
+          pinned="$(sed -n 's/^ARG ASHIGARU_VERSION=//p' Dockerfile)"
+          if [ "$pinned" != "$version" ]; then
+            echo "::error::Tag $REF is for Ashigaru $version, but the Dockerfile installs $pinned"
+            exit 1
+          fi
+          image="ghcr.io/${OWNER,,}/ashigaru-desktop"
+          {
+            echo "image=$image"
+            echo "tag=$version-$revision"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # x86_64 only: upstream publishes a Linux build for x86_64 alone
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+          labels: |
+            org.opencontainers.image.title=Ashigaru Desktop
+            org.opencontainers.image.description=Ashigaru Desktop in a browser-streamed Linux desktop (LinuxServer Selkies)
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=GPL-3.0
+
+      - name: Summary
+        env:
+          REFERENCE: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}@${{ steps.build.outputs.digest }}
+        run: |
+          {
+            echo "### Published"
+            echo
+            echo "Pin this in the Umbrel package's docker-compose.yml and the Archipelago manifest:"
+            echo
+            echo '```'
+            echo "$REFERENCE"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

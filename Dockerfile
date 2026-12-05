@@ -133,6 +133,26 @@ ENV \
   __GL_SYNC_TO_VBLANK=0 \
   TITLE=Selkies
 
+# The desktop's lock-down and stream settings, as image defaults. StartOS sets the
+# same values in startos/main.ts; the image published for Umbrel and Archipelago
+# (publish-image.yml) has them too, so no platform can ship the desktop as a shell
+# on the box by leaving one out. A password (PASSWORD) is still each platform's job.
+ENV \
+  PUID=1000 \
+  PGID=1000 \
+  TITLE=Ashigaru \
+  CUSTOM_USER=ashigaru \
+  NO_DECOR=true \
+  DISABLE_OPEN_TOOLS=true \
+  DISABLE_SUDO=true \
+  DISABLE_TERMINALS=true \
+  SELKIES_COMMAND_ENABLED=false \
+  SELKIES_UI_SIDEBAR_SHOW_APPS=false \
+  SELKIES_UI_SIDEBAR_SHOW_FILES=true \
+  SELKIES_FILE_TRANSFERS=upload,download \
+  SELKIES_VIDEO_FULLCOLOR=true \
+  SELKIES_VIDEO_CRF=18,5-50
+
 # Add local files
 COPY --chmod=755 root/ /
 

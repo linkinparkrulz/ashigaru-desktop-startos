@@ -1,0 +1,109 @@
+app:
+  id: ashigaru-desktop
+  name: Ashigaru Desktop
+  version: 1.5.1
+  # Release tooling (scripts/check-upstream-releases.py) watches these releases. The image below is built from
+  # them by github.com/linkinparkrulz/ashigaru-desktop-startos (publish-image.yml).
+  upstream:
+    kind: github
+    repo: linkinparkrulz/ashigaru-desktop
+  description: Privacy-first Bitcoin wallet built around Whirlpool coinjoin, streamed to your browser.
+
+  container:
+    # The same image as the StartOS package: the signed Ashigaru Linux release inside a LinuxServer Selkies
+    # desktop. x86_64 only, like Archipelago's installer.
+    image: ghcr.io/linkinparkrulz/ashigaru-desktop:IMAGE_TAG@sha256:IMAGE_DIGEST
+    pull_policy: if-not-present
+    # Ashigaru reaches the internet through its own Tor, so it needs outbound access; it talks to no other app here
+    network: pasta
+    # The base image's init (s6-overlay) runs as root inside the container and drops to this user for the desktop
+    data_uid: "1000:1000"
+    # The desktop's own login, on top of the node's app gate. It holds hot wallets, so it never runs without one.
+    generated_secrets:
+      - { name: ashigaru-desktop-password, kind: hex16 }
+    secret_env:
+      - { key: PASSWORD, secret_file: ashigaru-desktop-password }
+
+  dependencies:
+    - storage: 2Gi
+
+  resources:
+    # Two cores: the stream is encoded in software, and Ashigaru itself is mostly idle between mixes
+    cpu_limit: 2
+    # The JVM heap is capped at 1 GiB by Ashigaru's launcher; the X server, encoder and Tor need the rest
+    memory_limit: 3Gi
+    disk_limit: 4Gi
+
+  security:
+    # s6-overlay writes /run and /etc at start, sets up the desktop user and drops privileges to it
+    readonly_root: false
+    capabilities: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    network_policy: isolated
+
+  ports:
+    # The desktop's own HTTPS listener (the image's nginx, with a certificate it generates under /config/ssl).
+    # The stream decodes video with WebCodecs, which browsers only allow in a secure context, and the app gate
+    # speaks plain HTTP: a gated port opens to "This application requires a secure connection". So, as Pine does
+    # for its secure context, this port is not behind the gate.
+    - host: 8192
+      container: 3001
+      protocol: tcp
+      auth: none
+      auth_rationale: >-
+        The desktop's HTTPS listener. Every request needs the desktop's own login (HTTP basic auth over TLS, with
+        the generated 32-character password shown on the app's page), which the image enforces whenever PASSWORD
+        is set. Behind the plain-HTTP gate the desktop cannot run at all, because its video stream needs a secure
+        context.
+
+  volumes:
+    # Everything Ashigaru keeps: wallets, config and Tor state live under /config/.ashigaru
+    - type: bind
+      source: /var/lib/archipelago/ashigaru-desktop
+      target: /config
+      options: [rw]
+    # Shared memory for the X server and the stream encoder; the container default (64 MB) stalls the desktop
+    - type: tmpfs
+      target: /dev/shm
+      tmpfs_options: rw,nosuid,nodev,size=1g
+
+  environment:
+    - TZ=UTC
+
+  credentials:
+    title: Ashigaru Desktop login
+    description: >-
+      The desktop asks for this username and password when it opens. Its certificate is its own, so the browser
+      warns about it the first time. It holds hot wallets: anyone who can open it can move coins from a wallet
+      that is open in it, so lock your wallets when you are done.
+    prompt_before_launch: true
+    items:
+      - label: Username
+        value: ashigaru
+      - label: Password
+        secret_file: ashigaru-desktop-password
+
+  interfaces:
+    main:
+      name: Ashigaru Desktop
+      description: The Ashigaru wallet desktop, in your browser
+      type: ui
+      port: 8192
+      protocol: https
+      path: /
+
+  health_check:
+    type: tcp
+    endpoint: localhost:3001
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 2m
+
+  metadata:
+    category: bitcoin
+    author: Ashigaru
+    repo: https://github.com/linkinparkrulz/ashigaru-desktop
+    launch:
+      # Its own origin and certificate (a different port from the dashboard), and a full desktop with its own
+      # keyboard and clipboard handling: a tab of its own, as Pine's HTTPS UI
+      open_in_new_tab: true

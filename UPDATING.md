@@ -36,6 +36,8 @@ The manual steps below remain the reference, and are what to follow if the workf
   5. In `startos/versions/current.ts`, set `version` to `<version>:0` and rewrite `releaseNotes` in every locale. Spin the old version into its own file only if `current.ts` carries a migration.
   6. Once merged into `main`, tag the merge commit `v<version>` with `:` replaced by `_` (e.g. `v1.4.6_0`) and push the tag. The Release workflow builds the `.s9pk` and attaches it to a GitHub Release.
 
+  7. The same tag runs **Publish image**, which pushes `ghcr.io/linkinparkrulz/ashigaru-desktop:<version>-<revision>` and prints the reference to pin, with its digest, in the run summary. Put that reference in the Umbrel package (`dojo-osp-ashigaru-desktop/docker-compose.yml` in Dojo-Open-Source-Project/umbrel-dojo-osp-store, and `version` and `releaseNotes` in its `umbrel-app.yml`) and in `archipelago/ashigaru-desktop/manifest.yml` (`container.image` and `version`).
+
   The build re-checks the hash against `MESSAGE.txt` and the AppImage against `SHA256SUMS`, so a skipped step fails the build rather than shipping an unverified binary. The build downloads from the public release URL, so it fails while the upstream release is still a draft.
 
 - **start-sdk**: pin an exact version (`npm install @start9labs/start-sdk@<version> --save-exact`), then run `npm install` again until `package-lock.json` stops changing. A bump can raise the minimum StartOS. After `make`, check `manifest.osVersion` (`node -e "console.log(require('./javascript/index.js').manifest.osVersion)"`), and if it rose, say so in the version's release notes: older StartOS doesn't enforce it on a sideload.

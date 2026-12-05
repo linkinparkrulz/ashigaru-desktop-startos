@@ -53,6 +53,12 @@ One image, built here in three stages:
 | -------------- | -------------------------------- |
 | `ashigaru-sub` | The desktop daemon — attach here |
 
+### The published image
+
+The same image is also published to GitHub Container Registry as `ghcr.io/linkinparkrulz/ashigaru-desktop:<upstream>-<revision>` by the **Publish image** workflow (`publish-image.yml`), on the same `v<upstream>_<revision>` tags as **Release**. StartOS does not use it (the `.s9pk` builds its own copy); the Umbrel package in the Dojo OSP community store and the Archipelago manifest in `archipelago/` pull it. The desktop's lock-down and stream settings are image defaults (`ENV` in the `Dockerfile`), so a platform only has to supply `PASSWORD`; `startos/main.ts` sets the same values again.
+
+The desktop needs a secure context: Selkies decodes the stream with WebCodecs, and over plain HTTP from anything but `localhost` it stops with "This application requires a secure connection (HTTPS)". StartOS serves the interface over HTTPS. Elsewhere, either the platform terminates TLS in front of port 3000 (Umbrel's `requiresHttps`) or the browser reaches the image's own HTTPS listener on port 3001, which uses a self-signed certificate the image generates under `/config/ssl` (Archipelago, whose app gate speaks only HTTP).
+
 The stack is `browser → Selkies (port 3000) → Openbox → Ashigaru`. `root/defaults/startwm.sh` copies the package-owned autostart hook over the persisted Openbox one on every launch. That hook, run by `openbox-autostart` with `sh` (dash) and so kept POSIX, seeds Ashigaru's config, starts `xcompmgr` and the window-fit loop, and launches Ashigaru in a loop, so quitting the app relaunches it.
 
 ### Window sizing
@@ -168,6 +174,7 @@ The check reports whether Selkies is serving, not whether Ashigaru has finished 
 2. **A desktop application in a browser.** Latency, clipboard and window behavior are Selkies', not Ashigaru's. Links cannot open in the viewer's browser directly; they are copied and shown instead.
 3. **The in-app updater is off by default.** Turning it on downloads releases but cannot install them into the image.
 4. **No StartOS dependency wiring yet.** Using a node on the same server means typing its Electrum address into Ashigaru by hand.
+5. **The desktop never works over plain HTTP from another machine.** See [The published image](#the-published-image).
 
 ---
 
