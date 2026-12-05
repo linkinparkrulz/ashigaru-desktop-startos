@@ -107,7 +107,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git checkout -b "${BRANCH}"
-          git add Dockerfile startos/versions/current.ts
+          git add Dockerfile startos/versions/current.ts startos/manifest/index.ts
           git commit -m "Update Ashigaru Desktop to ${VERSION}"
           if ! git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"; then
             echo "::error::Could not push ${BRANCH}. If Start9-Community's main changed its workflows, merge it into main here first."

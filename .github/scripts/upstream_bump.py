@@ -9,11 +9,17 @@ signature chain verifies:
   RELEASE-BIP47-SIGNATURE.txt  signed by the pinned release notification address
     -> covers MESSAGE.txt      byte for byte
     -> MESSAGE.txt names this repo, version and tag, and SHA256(SHA256SUMS)
-    -> SHA256SUMS              lists the x86_64 AppImage the Dockerfile fetches
+    -> SHA256SUMS              lists the AppImage of every architecture the
+                               package builds for
 
 Only then does it write the new version and SHA256SUMS hash into the
 Dockerfile and startos/versions/current.ts. The build re-checks the
 AppImage against SHA256SUMS, and SHA256SUMS against the pinned hash.
+
+The first release that also lists an aarch64 AppImage turns the package's Arm
+build on, in the same bump: the Dockerfile fetches the AppImage of the
+architecture it is built for, and the manifest lists aarch64 beside x86_64.
+From then on a release without an aarch64 AppImage is refused.
 
 Exit status: 0 with "updated" or "up-to-date" on stdout, non-zero on any
 verification failure. With --dry-run nothing is written.
@@ -50,6 +56,52 @@ NOTES = {
 
 class VerifyError(Exception):
     pass
+
+
+# The one-time switch to an Arm build: each piece must be found exactly as written here, or the bump is refused
+DOCKER_SIGNER_ANCHOR = re.compile(r"^ARG ASHIGARU_SIGNER=\S+\n", re.M)
+DOCKER_TARGETARCH = (
+    "# The architecture being built, set by BuildKit: the release's AppImage for it is fetched\n"
+    "ARG TARGETARCH\n"
+)
+DOCKER_X86_APPIMAGE = '    appimage="Ashigaru-${ASHIGARU_VERSION}-x86_64.AppImage" && \\\n'
+DOCKER_ANY_APPIMAGE = (
+    '    case "${TARGETARCH:-amd64}" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; '
+    '*) echo "no Ashigaru AppImage for ${TARGETARCH}" >&2; exit 1 ;; esac && \\\n'
+    '    appimage="Ashigaru-${ASHIGARU_VERSION}-${arch}.AppImage" && \\\n'
+)
+MANIFEST_X86 = "      // Upstream publishes a Linux build for x86_64 only.\n      arch: ['x86_64'],\n"
+MANIFEST_BOTH = "      // Upstream publishes a Linux AppImage for each.\n      arch: ['x86_64', 'aarch64'],\n"
+
+
+def builds_arm(docker: str, manifest: str) -> bool:
+    """Whether the package already builds for aarch64; half of the switch made by hand is refused."""
+    docker_arm = DOCKER_ANY_APPIMAGE in docker
+    manifest_arm = "'aarch64'" in manifest
+    if docker_arm != manifest_arm:
+        raise VerifyError("the Dockerfile and the manifest disagree about building for aarch64")
+    return docker_arm
+
+
+def enable_arm(docker: str, manifest: str) -> tuple:
+    """The Dockerfile and manifest with the Arm build turned on."""
+    if docker.count(DOCKER_X86_APPIMAGE) != 1 or len(DOCKER_SIGNER_ANCHOR.findall(docker)) != 1:
+        raise VerifyError("the Dockerfile's AppImage line is not the one the Arm switch expects")
+    if manifest.count(MANIFEST_X86) != 1:
+        raise VerifyError("the manifest's arch is not the one the Arm switch expects")
+    docker = DOCKER_SIGNER_ANCHOR.sub(lambda m: m.group(0) + DOCKER_TARGETARCH, docker, count=1)
+    docker = docker.replace(DOCKER_X86_APPIMAGE, DOCKER_ANY_APPIMAGE)
+    return docker, manifest.replace(MANIFEST_X86, MANIFEST_BOTH)
+
+
+def listed_appimages(version: str, sums: bytes) -> list:
+    """The architectures SHA256SUMS lists an AppImage of this version for."""
+    text = sums.decode("utf-8")
+    return [
+        arch
+        for arch in ("x86_64", "aarch64")
+        if re.search(rf"^[0-9a-f]{{64}}  {re.escape(f'Ashigaru-{version}-{arch}.AppImage')}$", text, re.M)
+    ]
 
 
 def fetch(url: str) -> bytes:
@@ -220,9 +272,8 @@ def verify_release(tag: str, message_txt: bytes, signature_txt: bytes, sums: byt
     if len(signed_msg.encode("utf-8")) >= 0xFD:
         raise VerifyError("signed message is 253 bytes or longer, which the package's build verifier rejects")
 
-    appimage = f"Ashigaru-{version}-x86_64.AppImage"
-    if not re.search(rf"^[0-9a-f]{{64}}  {re.escape(appimage)}$", sums.decode("utf-8"), re.M):
-        raise VerifyError(f"SHA256SUMS does not list {appimage}")
+    if "x86_64" not in listed_appimages(version, sums):
+        raise VerifyError(f"SHA256SUMS does not list Ashigaru-{version}-x86_64.AppImage")
     return sums_hash
 
 
@@ -260,7 +311,9 @@ def main() -> int:
     root = Path(args.repo)
     dockerfile = root / "Dockerfile"
     current_ts = root / "startos/versions/current.ts"
+    manifest_ts = root / "startos/manifest/index.ts"
     docker = dockerfile.read_text()
+    manifest = manifest_ts.read_text()
     pinned = re.search(r"^ARG ASHIGARU_VERSION=(\S+)$", docker, re.M).group(1)
     signer = re.search(r"^ARG ASHIGARU_SIGNER=(\S+)$", docker, re.M)
     if signer and signer.group(1) != SIGNING_ADDRESS:
@@ -275,16 +328,31 @@ def main() -> int:
         return 0
 
     base = f"https://github.com/{UPSTREAM}/releases/download/{tag}"
+    # Read once: the copy that is verified is the copy the architectures are read from
+    sums = fetch(f"{base}/SHA256SUMS")
     try:
         sums_hash = verify_release(
             tag,
             fetch(f"{base}/MESSAGE.txt"),
             fetch(f"{base}/RELEASE-BIP47-SIGNATURE.txt"),
-            fetch(f"{base}/SHA256SUMS"),
+            sums,
         )
     except VerifyError as e:
         print(f"refusing {tag}: {e}", file=sys.stderr)
         return 1
+
+    arches = listed_appimages(version, sums)
+    try:
+        arm_before = builds_arm(docker, manifest)
+        if arm_before and "aarch64" not in arches:
+            raise VerifyError(f"the package builds for aarch64, but SHA256SUMS does not list Ashigaru-{version}-aarch64.AppImage")
+        new_manifest = manifest
+        if not arm_before and "aarch64" in arches:
+            docker, new_manifest = enable_arm(docker, manifest)
+    except VerifyError as e:
+        print(f"refusing {tag}: {e}", file=sys.stderr)
+        return 1
+    built = ["x86_64", "aarch64"] if "aarch64" in arches else ["x86_64"]
 
     url = rel["html_url"]
     new_docker = re.sub(r"^ARG ASHIGARU_VERSION=\S+$", f"ARG ASHIGARU_VERSION={version}", docker, count=1, flags=re.M)
@@ -297,11 +365,13 @@ def main() -> int:
         print(f"refusing {tag}: {e}", file=sys.stderr)
         return 1
 
-    print(f"updated: {pinned} -> {version} (SHA256SUMS {sums_hash})")
+    arm_note = " and turns on the aarch64 build" if new_manifest != manifest else ""
+    print(f"updated: {pinned} -> {version} (SHA256SUMS {sums_hash}){arm_note}")
     if args.dry_run:
         return 0
     dockerfile.write_text(new_docker)
     current_ts.write_text(new_current)
+    manifest_ts.write_text(new_manifest)
 
     if args.body:
         upstream_notes = (rel.get("body") or "").strip().replace("```", "~~~") or "(no release notes upstream)"
@@ -311,14 +381,14 @@ def main() -> int:
 Verified before anything was written:
 - `RELEASE-BIP47-SIGNATURE.txt` recovers to the release signing address `{SIGNING_ADDRESS}` and carries `MESSAGE.txt` exactly.
 - `MESSAGE.txt` names `github.com/{UPSTREAM}`, version `{version}` and tag `{tag}`.
-- `SHA256(SHA256SUMS)` is `{sums_hash}`, matching the downloaded `SHA256SUMS`, which lists `Ashigaru-{version}-x86_64.AppImage`.
+- `SHA256(SHA256SUMS)` is `{sums_hash}`, matching the downloaded `SHA256SUMS`, which lists {" and ".join(f"`Ashigaru-{version}-{a}.AppImage`" for a in built)}.
 
-Changes: `ASHIGARU_VERSION` and `ASHIGARU_SUMS_SHA256` in `Dockerfile`; `version` and templated `releaseNotes` in `startos/versions/current.ts`.
+Changes: `ASHIGARU_VERSION` and `ASHIGARU_SUMS_SHA256` in `Dockerfile`; `version` and templated `releaseNotes` in `startos/versions/current.ts`.{ARM_CHANGES if arm_note else ""}
 
 Before merging:
 - [ ] Rewrite the release notes from the upstream notes below: the highlights a user notices, in all five locales, keeping the link.
 - [ ] Build is green on this PR.
-- [ ] Installed on StartOS: the desktop loads, a wallet opens, backup and restore work.
+- [ ] Installed on StartOS: the desktop loads, a wallet opens, backup and restore work{" (on x86_64 and on an Arm server)" if arm_note else ""}.
 
 Merging into `main` publishes `{version}:0` to the Start9 Community registry (**Tag and Release**).
 
@@ -337,6 +407,11 @@ Quoted as text, so its @mentions and links don't notify anyone from this PR.
         with open(args.github_output, "a") as out:
             out.write(f"version={version}\nupdated=true\n")
     return 0
+
+
+ARM_CHANGES = """
+
+**This release is the first with an aarch64 AppImage, so this bump also turns the Arm build on:** the `Dockerfile` fetches the AppImage of the architecture it is built for (`ARG TARGETARCH`), and `startos/manifest/index.ts` lists `aarch64` beside `x86_64`. The Build check should now produce a package for each."""
 
 
 if __name__ == "__main__":

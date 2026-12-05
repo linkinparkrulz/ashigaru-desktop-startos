@@ -10,6 +10,8 @@ The package is published from its fork, [Start9-Community/ashigaru-desktop-start
 2. It pushes that as `upstream/v<version>` here and opens an issue here with a link that opens the pull request into Start9-Community, title and description filled in. **Build** can be run on the branch here for a `.s9pk` to sideload.
 3. Rewrite the release notes in the pull request and merge it there. That publishes the package. The image for Umbrel and Archipelago is built from Start9-Community's release tag by [ashigaru-desktop-store](https://github.com/linkinparkrulz/ashigaru-desktop-store).
 
+**Arm (aarch64).** The package builds for x86_64 until a release also ships `Ashigaru-<version>-aarch64.AppImage`. The watch's bump for that release turns the Arm build on as well: the `Dockerfile` fetches the AppImage of the architecture it is built for (`ARG TARGETARCH`), and `startos/manifest/index.ts` lists `aarch64` beside `x86_64`. The pull request says so; check the Build makes a package for each. From then on a release without an aarch64 AppImage is refused.
+
 Merge Start9-Community's `main` into `main` here after each change there. The watch pushes with the default `GITHUB_TOKEN`, which may not push commits that change workflow files, so it fails if Start9-Community's workflows changed since the last merge.
 
 ## Determining the upstream version
