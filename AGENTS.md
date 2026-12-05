@@ -1,19 +1,18 @@
 # AGENTS.md
 
-This is a StartOS service-package repository — it builds a `.s9pk` for StartOS. The packaging guide is at <https://docs.start9.com/packaging>; start at its recipe index.
+This is a StartOS service-package repository — it builds a `.s9pk` for StartOS.
 
-Keep `README.md` (technical reference for an AI support or administering agent) and `instructions.md` (end-user docs) in sync with your changes.
+Develop it inside a StartOS packaging workspace created by `start-cli s9pk init-workspace`,
+which provides the packaging guide and agent context one level up. If you're reading this in a
+bare clone with no workspace, the full guide is at <https://docs.start9.com/packaging>.
 
 ## This repo
 
 - **Keep `runAsInit: true`.** The base image is s6-overlay, which must be PID 1; without it nothing in the desktop comes up.
 - **Keep `root/defaults/autostart` copied on every launch** (`startwm.sh` does it). Selkies only seeds it when absent, so an upgraded volume would otherwise keep an obsolete startup script.
-- **Keep `root/defaults/autostart` POSIX `sh`.** `openbox-autostart` runs it as `sh $AUTOSTART` (dash on Debian) whatever its shebang says, and a single bashism (`<<<`, `[[ ]]`, arrays, `local`) makes dash reject the whole file before Ashigaru launches. Check it with `dash -n` and `shellcheck -s sh`, and test it by running it with `sh`.
+- **Keep `root/defaults/autostart` POSIX `sh`.** `openbox-autostart` runs it as `sh $AUTOSTART` (dash on Debian) whatever its shebang says, and a single bashism makes dash reject the whole file before Ashigaru launches. Check it with `dash -n` and `shellcheck -s sh`.
 - **Keep `--dir` on the launch command.** Java takes its default home from the passwd entry, not `$HOME`; without `--dir`, wallets could land outside the backed-up volume.
-- **Don't loosen the Selkies hardening env** (`DISABLE_OPEN_TOOLS`, `DISABLE_SUDO`, `DISABLE_TERMINALS`, `SELKIES_COMMAND_ENABLED=false`, the sidebar flags): it keeps the webtop from being a shell on the box. File transfers stay on for wallet exports. Links don't need `xdg-open`: JavaFX opens them through GIO, which runs `ashigaru-open-link` via `/etc/xdg/mimeapps.list`. Don't name that script `xdg-open`, or `DISABLE_OPEN_TOOLS` will `chmod 0000` it.
-- **Size the main window with the autostart's fit loop, not Openbox maximise.** JavaFX pins the main window's size hints while any modal dialog is open, which blocks or undoes maximising. The Dockerfile removes the base image's catch-all maximise rule so dialogs keep their own size.
-- **Keep `fonts-noto-core` and `xcompmgr`.** The first is the only source of the copy and lock glyphs. Without the second, JavaFX popups get a white margin.
-- **Keep `.github/workflows/` as Start9's standard thin callers.** They match `hello-world-startos` except for the base branch, `main`; build changes belong in the Makefile, not the workflows. The one package-specific workflow is `upstream-watch.yml`, which opens bump pull requests; see `UPDATING.md`.
-- **Never weaken `.github/scripts/upstream_bump.py`'s checks.** The pinned signing address, the exact match between the signed message and `MESSAGE.txt`, and the `SHA256SUMS` hash chain are what let an unattended job write a binary pin. It must open a pull request, never push to `main` or tag.
-- **Building and releasing.** `npm ci && make` builds `ashigaru-desktop_x86_64.s9pk` locally (needs Docker and `start-cli`). The **Build** workflow runs on pull requests into `main` and on demand, and uploads the `.s9pk` as an artifact signed with a throwaway key. Pushing a tag `v<upstream>_<revision>` (the version with `:` replaced by `_`) runs **Release**, which signs with the `DEV_KEY` secret and attaches the `.s9pk` to a GitHub Release. Push tags one at a time, not with `--tags`.
-- **Never ship the desktop without a password.** `main.ts` throws when `store.json` has none; it is a hot wallet on the LAN and Tor.
+- **Don't loosen the Selkies hardening env** (`DISABLE_OPEN_TOOLS`, `DISABLE_SUDO`, `DISABLE_TERMINALS`, `SELKIES_COMMAND_ENABLED=false`, the sidebar flags): it keeps the webtop from being a shell on the box. Don't name the link handler `xdg-open`, or `DISABLE_OPEN_TOOLS` will `chmod 0000` it.
+- **Size the main window with the autostart's fit loop, not Openbox maximise.** JavaFX pins the main window's size hints while a modal dialog is open, which undoes maximising.
+- **Keep `fonts-noto-core` and `xcompmgr` in the image.** The first is the only source of the copy and lock glyphs; without the second, JavaFX popups get a white margin.
+- **This copy is not where the package is published.** Start9-Community/ashigaru-desktop-startos is; its `main` is merged in here, without its publishing workflows (`release.yml`, `tagAndRelease.yml`, `syncNext.yml`, `pr-retarget.yml`). What is only here: `upstream-watch.yml` and `.github/scripts/` (see `UPDATING.md`). Never weaken `upstream_bump.py`'s checks: the pinned signing address, the exact match between the signed message and `MESSAGE.txt`, and the `SHA256SUMS` hash chain are what let an unattended job write a binary pin.

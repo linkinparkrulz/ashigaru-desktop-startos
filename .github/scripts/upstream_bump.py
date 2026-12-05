@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Bump the package to the latest signed Ashigaru Desktop release.
 
-Run by .github/workflows/upstream-watch.yml. It changes nothing unless the
+Run by .github/workflows/upstream-watch.yml against a checkout of
+Start9-Community/ashigaru-desktop-startos. It changes nothing unless the
 latest published upstream release is newer than the Dockerfile's pin and its
 signature chain verifies:
 
@@ -214,6 +215,11 @@ def verify_release(tag: str, message_txt: bytes, signature_txt: bytes, sums: byt
     if hashlib.sha256(sums).hexdigest() != sums_hash:
         raise VerifyError("SHA256SUMS does not match the hash in the signed message")
 
+    # The package's build (verify-signed-message in the Dockerfile) encodes the
+    # message length as a single byte, so it rejects messages of 253 bytes or more.
+    if len(signed_msg.encode("utf-8")) >= 0xFD:
+        raise VerifyError("signed message is 253 bytes or longer, which the package's build verifier rejects")
+
     appimage = f"Ashigaru-{version}-x86_64.AppImage"
     if not re.search(rf"^[0-9a-f]{{64}}  {re.escape(appimage)}$", sums.decode("utf-8"), re.M):
         raise VerifyError(f"SHA256SUMS does not list {appimage}")
@@ -256,6 +262,10 @@ def main() -> int:
     current_ts = root / "startos/versions/current.ts"
     docker = dockerfile.read_text()
     pinned = re.search(r"^ARG ASHIGARU_VERSION=(\S+)$", docker, re.M).group(1)
+    signer = re.search(r"^ARG ASHIGARU_SIGNER=(\S+)$", docker, re.M)
+    if signer and signer.group(1) != SIGNING_ADDRESS:
+        print(f"refusing: Dockerfile pins signer {signer.group(1)}, this script verifies {SIGNING_ADDRESS}", file=sys.stderr)
+        return 1
 
     rel = json.loads(fetch(f"https://api.github.com/repos/{UPSTREAM}/releases/latest"))
     tag = rel["tag_name"]
@@ -307,9 +317,10 @@ Changes: `ASHIGARU_VERSION` and `ASHIGARU_SUMS_SHA256` in `Dockerfile`; `version
 
 Before merging:
 - [ ] Rewrite the release notes from the upstream notes below: the highlights a user notices, in all five locales, keeping the link.
-- [ ] Build is green on this PR. If it didn't start, run **Build** on this branch from the Actions tab.
+- [ ] Build is green on this PR.
 - [ ] Installed on StartOS: the desktop loads, a wallet opens, backup and restore work.
-- [ ] After merging, tag `v{version}_0` on `main` to cut the GitHub Release.
+
+Merging into `main` publishes `{version}:0` to the Start9 Community registry (**Tag and Release**).
 
 <details><summary>Upstream release notes</summary>
 
