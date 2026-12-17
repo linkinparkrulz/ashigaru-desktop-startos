@@ -7,22 +7,27 @@ ARG ASHIGARU_VERSION=1.5.1
 # covered by RELEASE-BIP47-SIGNATURE.txt. Pinning it here means a re-uploaded
 # SHA256SUMS or AppImage fails the build instead of being trusted.
 ARG ASHIGARU_SUMS_SHA256=d29150ece65bf878a0e4ae5b08d66342d5ea16c76b672b165000f79e2e13f225
-# Notification address of linkinparkrulz's release-signing BIP47 payment code
-# PM8TJM51x2mDd85CzEgVc2y7vdyB3eBj93JVjVtCt6PZtmfzhFzYPMXYBXh28zthWhVKGjVQZPT1MKxGxEtfenLYEkuc5GhoWtMzQCF8c8mrckYFM7r1
+# Notification address of linkinparkrulz's release-signing BIP47 payment code,
+# and the payment code itself. Ashigaru's BIP47 signer (as Ashigaru Mobile's)
+# adds a "BIP47: <payment code>" line under the message it signs; only this
+# code's line is accepted there.
 ARG ASHIGARU_SIGNER=1K8CDoBYWBuaeAhejLAk5hiACAgbbPnDCJ
+ARG ASHIGARU_SIGNER_PAYMENT_CODE=PM8TJM51x2mDd85CzEgVc2y7vdyB3eBj93JVjVtCt6PZtmfzhFzYPMXYBXh28zthWhVKGjVQZPT1MKxGxEtfenLYEkuc5GhoWtMzQCF8c8mrckYFM7r1
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl python3-ecdsa && \
     rm -rf /var/lib/apt/lists/*
 
 # Checks a Bitcoin signed-message block against MESSAGE.txt and requires its
-# recovered signer to be the pinned P2PKH address.
+# recovered signer to be the pinned P2PKH address. The signed text must be
+# MESSAGE.txt exactly, or MESSAGE.txt followed by the BIP47 line of the pinned
+# payment code, which is how Ashigaru's BIP47 signer signs: nothing else.
 COPY <<'VERIFY' /usr/local/bin/verify-signed-message
 import base64, hashlib, sys
 from ecdsa import SECP256k1, VerifyingKey
 from ecdsa.util import sigdecode_string
 
-address, block_path, message_path = sys.argv[1:4]
+address, block_path, message_path, payment_code = sys.argv[1:5]
 head, sep, rest = open(block_path).read().partition(
     '\n-----BEGIN BITCOIN SIGNATURE-----\n')
 begin = '-----BEGIN BITCOIN SIGNED MESSAGE-----\n'
@@ -32,7 +37,9 @@ message = head[len(begin):]
 fields = [l for l in rest.split('\n') if l and not l.startswith('Version:')]
 if fields[0] != f'Address: {address}' or fields[-1] != '-----END BITCOIN SIGNATURE-----':
     sys.exit(f'signature block names {fields[0]!r}, expected {address}')
-if open(message_path).read() != message + '\n':
+expected = open(message_path).read()
+if not expected.endswith('\n') or message not in (
+        expected[:-1], expected[:-1] + '\n\nBIP47: ' + payment_code):
     sys.exit('signed message differs from MESSAGE.txt')
 sig = base64.b64decode(fields[1], validate=True)
 if len(sig) != 65 or not 27 <= sig[0] <= 34:
@@ -51,10 +58,15 @@ def p2pkh(pubkey):
         out = alphabet[r] + out
     return '1' + out
 
+def varint(n):
+    if n < 0xfd:
+        return bytes([n])
+    if n <= 0xffff:
+        return b'\xfd' + n.to_bytes(2, 'little')
+    return b'\xfe' + n.to_bytes(4, 'little')
+
 magic, msg = b'Bitcoin Signed Message:\n', message.encode()
-if len(msg) >= 0xfd:
-    sys.exit('message too long')
-digest = sha256d(bytes([len(magic)]) + magic + bytes([len(msg)]) + msg)
+digest = sha256d(bytes([len(magic)]) + magic + varint(len(msg)) + msg)
 encoding = 'compressed' if sig[0] >= 31 else 'uncompressed'
 for key in VerifyingKey.from_public_key_recovery_with_digest(
         sig[1:], digest, SECP256k1, sigdecode=sigdecode_string):
@@ -75,7 +87,8 @@ RUN base="https://github.com/linkinparkrulz/ashigaru-desktop/releases/download/v
     curl -fsSLO "${base}/MESSAGE.txt" && \
     curl -fsSLO "${base}/RELEASE-BIP47-SIGNATURE.txt" && \
     curl -fsSLO "${base}/${appimage}" && \
-    python3 -I /usr/local/bin/verify-signed-message "${ASHIGARU_SIGNER}" RELEASE-BIP47-SIGNATURE.txt MESSAGE.txt && \
+    python3 -I /usr/local/bin/verify-signed-message "${ASHIGARU_SIGNER}" RELEASE-BIP47-SIGNATURE.txt MESSAGE.txt \
+      "${ASHIGARU_SIGNER_PAYMENT_CODE}" && \
     grep -qx "Tag: v${ASHIGARU_VERSION}" MESSAGE.txt && \
     echo "${ASHIGARU_SUMS_SHA256}  SHA256SUMS" | sha256sum -c - && \
     grep -qx "SHA256(SHA256SUMS): ${ASHIGARU_SUMS_SHA256}" MESSAGE.txt && \

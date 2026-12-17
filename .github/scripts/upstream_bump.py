@@ -7,7 +7,9 @@ latest published upstream release is newer than the Dockerfile's pin and its
 signature chain verifies:
 
   RELEASE-BIP47-SIGNATURE.txt  signed by the pinned release notification address
-    -> covers MESSAGE.txt      byte for byte
+    -> covers MESSAGE.txt      byte for byte, alone or followed by the BIP47 line
+                               of the pinned release payment code (how
+                               Ashigaru's BIP47 signer signs)
     -> MESSAGE.txt names this repo, version and tag, and SHA256(SHA256SUMS)
     -> SHA256SUMS              lists the AppImage of every architecture the
                                package builds for
@@ -42,6 +44,12 @@ UPSTREAM = "linkinparkrulz/ashigaru-desktop"
 # PM8TJM51x2mDd85CzEgVc2y7vdyB3eBj93JVjVtCt6PZtmfzhFzYPMXYBXh28zthWhVKGjVQZPT1MKxGxEtfenLYEkuc5GhoWtMzQCF8c8mrckYFM7r1,
 # as published in the upstream README.
 SIGNING_ADDRESS = "1K8CDoBYWBuaeAhejLAk5hiACAgbbPnDCJ"
+# The payment code itself. Ashigaru's BIP47 signer (as Ashigaru Mobile's) signs MESSAGE.txt with
+# "\n\nBIP47: <payment code>" added; that line is accepted for this code only.
+SIGNING_PAYMENT_CODE = (
+    "PM8TJM51x2mDd85CzEgVc2y7vdyB3eBj93JVjVtCt6PZtmfzhFzYPMXYBXh28zthWhVKGjVQZPT1MKxGxEtfenLYEkuc5GhoWtMzQCF8c8mrckYFM7r1"
+)
+BIP47_LINE = "\n\nBIP47: " + SIGNING_PAYMENT_CODE
 
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 LOCALES = ("en_US", "es_ES", "de_DE", "pl_PL", "fr_FR")
@@ -238,15 +246,28 @@ def parse_signed_block(text: str) -> tuple:
     return m.group("msg"), address, sig_lines[0]
 
 
-def verify_release(tag: str, message_txt: bytes, signature_txt: bytes, sums: bytes) -> str:
-    """Check the chain and return the SHA256SUMS hash to pin."""
+def verify_release(tag: str, message_txt: bytes, signature_txt: bytes, sums: bytes, bip47_line: bool = False) -> str:
+    """Check the chain and return the SHA256SUMS hash to pin.
+
+    bip47_line: whether the package's build verifier accepts MESSAGE.txt with the release payment
+    code's BIP47 line added (and messages of any length), as the Dockerfile's does from the commit
+    that pins ASHIGARU_SIGNER_PAYMENT_CODE. Until then a release signed that way is refused here too.
+    """
     version = tag[1:] if tag.startswith("v") else tag
     signed_msg, address, signature = parse_signed_block(signature_txt.decode("utf-8"))
 
-    # The block must carry MESSAGE.txt exactly; only MESSAGE.txt's own trailing
-    # newline may differ, since a signed block cannot hold one.
-    if signed_msg.encode("utf-8") != message_txt.rstrip(b"\r\n"):
+    # The block must carry MESSAGE.txt exactly, or MESSAGE.txt and the release payment code's BIP47
+    # line; only MESSAGE.txt's own trailing newline may differ, since a signed block cannot hold one.
+    message = message_txt.rstrip(b"\r\n")
+    signed = signed_msg.encode("utf-8")
+    with_line = message + BIP47_LINE.encode("utf-8")
+    if signed not in (message, with_line):
         raise VerifyError("signed message differs from MESSAGE.txt")
+    if signed == with_line and not bip47_line:
+        raise VerifyError(
+            "the release is signed with the BIP47 line, which the package's build verifier does not accept yet:"
+            " merge the Dockerfile change that pins ASHIGARU_SIGNER_PAYMENT_CODE into Start9-Community first"
+        )
     if address != SIGNING_ADDRESS:
         raise VerifyError(f"signed by {address}, expected {SIGNING_ADDRESS}")
     recovered = recover_address(signed_msg.encode("utf-8"), signature)
@@ -267,9 +288,9 @@ def verify_release(tag: str, message_txt: bytes, signature_txt: bytes, sums: byt
     if hashlib.sha256(sums).hexdigest() != sums_hash:
         raise VerifyError("SHA256SUMS does not match the hash in the signed message")
 
-    # The package's build (verify-signed-message in the Dockerfile) encodes the
-    # message length as a single byte, so it rejects messages of 253 bytes or more.
-    if len(signed_msg.encode("utf-8")) >= 0xFD:
+    # Before ASHIGARU_SIGNER_PAYMENT_CODE, the package's build (verify-signed-message in the Dockerfile)
+    # encoded the message length as a single byte, so it rejected messages of 253 bytes or more.
+    if not bip47_line and len(signed) >= 0xFD:
         raise VerifyError("signed message is 253 bytes or longer, which the package's build verifier rejects")
 
     if "x86_64" not in listed_appimages(version, sums):
@@ -319,6 +340,14 @@ def main() -> int:
     if signer and signer.group(1) != SIGNING_ADDRESS:
         print(f"refusing: Dockerfile pins signer {signer.group(1)}, this script verifies {SIGNING_ADDRESS}", file=sys.stderr)
         return 1
+    # Present once the Dockerfile's verifier accepts the release payment code's BIP47 line
+    signer_code = re.search(r"^ARG ASHIGARU_SIGNER_PAYMENT_CODE=(\S+)$", docker, re.M)
+    if signer_code and signer_code.group(1) != SIGNING_PAYMENT_CODE:
+        print(
+            f"refusing: Dockerfile pins payment code {signer_code.group(1)}, this script verifies {SIGNING_PAYMENT_CODE}",
+            file=sys.stderr,
+        )
+        return 1
 
     rel = json.loads(fetch(f"https://api.github.com/repos/{UPSTREAM}/releases/latest"))
     tag = rel["tag_name"]
@@ -336,6 +365,7 @@ def main() -> int:
             fetch(f"{base}/MESSAGE.txt"),
             fetch(f"{base}/RELEASE-BIP47-SIGNATURE.txt"),
             sums,
+            bip47_line=signer_code is not None,
         )
     except VerifyError as e:
         print(f"refusing {tag}: {e}", file=sys.stderr)
@@ -379,7 +409,7 @@ def main() -> int:
             f"""Bumps Ashigaru Desktop from {pinned} to [{version}]({url}).
 
 Verified before anything was written:
-- `RELEASE-BIP47-SIGNATURE.txt` recovers to the release signing address `{SIGNING_ADDRESS}` and carries `MESSAGE.txt` exactly.
+- `RELEASE-BIP47-SIGNATURE.txt` recovers to the release signing address `{SIGNING_ADDRESS}` and carries `MESSAGE.txt` exactly (with the release payment code's `BIP47:` line, if the signer added one).
 - `MESSAGE.txt` names `github.com/{UPSTREAM}`, version `{version}` and tag `{tag}`.
 - `SHA256(SHA256SUMS)` is `{sums_hash}`, matching the downloaded `SHA256SUMS`, which lists {" and ".join(f"`Ashigaru-{version}-{a}.AppImage`" for a in built)}.
 
